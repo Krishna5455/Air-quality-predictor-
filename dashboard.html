@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Air Quality Dashboard</title>
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self'; 
+    script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com; 
+    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; 
+    font-src 'self' https://fonts.gstatic.com; 
+    img-src 'self' data: https://*.tile.wikimedia.org https://placehold.co https://bmcdn.nl; 
+    connect-src 'self' https://*.open-meteo.com https://nominatim.openstreetmap.org;
+  ">
+  <link href="data:image/x-icon;base64," rel="icon" type="image/x-icon" />
+  <link crossorigin="" href="https://fonts.gstatic.com/" rel="preconnect" />
+  <link as="style" href="https://fonts.googleapis.com/css2?display=swap&amp;family=Noto+Sans%3Awght%40400%3B500%3B700%3B900&amp;family=Space+Grotesk%3Awght%40400%3B500%3B700" onload="this.rel='stylesheet'" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <style type="text/tailwindcss">
+    body { min-height: 100vh; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .animate-spin { animation: spin 1s linear infinite; }
+    #map { height: 100%; width: 100%; background-color: #111618; cursor: pointer; }
+    .leaflet-popup-content-wrapper {
+        background-color: #1C2327; color: #fff; border-radius: 8px;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    }
+    .leaflet-popup-content { margin: 12px; font-family: 'Space Grotesk', 'Noto Sans', sans-serif; }
+    .leaflet-popup-tip { background-color: #1C2327; }
+    .leaflet-popup-close-button { color: #fff !important; }
+    #map-loader {
+        position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+        background-color: rgba(28, 35, 39, 0.7); z-index: 999;
+        display: flex; justify-content: center; align-items: center;
+    }
+  </style>
+</head>
+<body class="bg-[#111618] font-['Space_Grotesk',_'Noto_Sans']">
+  <div class="relative flex h-screen w-full flex-col dark group/design-root">
+    <div class="flex h-full">
+      <aside class="flex flex-col w-96 bg-[#1C2327] text-white p-6 shrink-0 z-10">
+        <div class="flex items-center gap-3 mb-8">
+          <span class="material-symbols-outlined text-3xl text-[#1193d4]">air</span>
+          <h1 class="text-2xl font-bold tracking-tight">Air Quality Dashboard</h1>
+        </div>
+        
+        <div id="weather-panel" class="mb-6 p-4 rounded-lg bg-[#111618]">
+            <h2 class="text-lg font-semibold text-white mb-2">Current Weather</h2>
+            <div id="weather-loading" class="flex items-center justify-center text-gray-400">
+                <div class="w-6 h-6 border-4 border-t-transparent border-blue-400 rounded-full animate-spin"></div>
+                <span class="ml-3">Fetching data...</span>
+            </div>
+            <div id="weather-content" class="hidden">
+                <p class="text-xl font-bold text-white" id="weather-location">--</p>
+                <div class="flex items-start justify-between mt-2">
+                    <div>
+                        <p class="text-4xl font-bold text-white" id="weather-temp">--°F</p>
+                        <p class="text-gray-300 capitalize" id="weather-forecast">...</p>
+                    </div>
+                    <img id="weather-icon" src="https://placehold.co/64x64/1C2327/FFFFFF?text=☀️" alt="Weather icon" class="w-16 h-16"/>
+                </div>
+            </div>
+             <div id="weather-error" class="hidden text-red-400 bg-red-500/10 p-3 rounded-md text-sm">
+                Could not load data.
+            </div>
+        </div>
+        
+        <form id="location-search-form" class="relative mb-6">
+          <span class="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-gray-400">search</span>
+          <input id="location-input" class="form-input w-full min-w-0 resize-none overflow-hidden rounded-full text-white focus:ring-2 focus:ring-[#1193d4] border-none bg-[#111618] h-12 placeholder:text-gray-400 pl-12 pr-4 text-base font-normal leading-normal" placeholder="Search or click on the map" />
+        </form>
+
+        <div class="flex flex-col gap-6 flex-1 overflow-y-auto pr-2">
+            <div>
+                <h2 class="text-lg font-semibold mb-4">Filters</h2>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-300 mb-2" for="pollutant">Pollutant</label>
+                        <select class="form-select w-full rounded-md border-gray-600 bg-[#111618] text-white focus:ring-[#1193d4] focus:border-[#1193d4]" id="pollutant">
+                            <option value="us_aqi_pm2_5">Particulate Matter (PM2.5)</option>
+                            <option value="us_aqi_o3">Ozone (O3)</option>
+                            <option value="us_aqi_no2">Nitrogen Dioxide (NO2)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div>
+                <h2 class="text-lg font-semibold mb-4">AQI Legend</h2>
+                <div class="space-y-3">
+                    <div class="flex items-center gap-3"><div class="w-6 h-6 rounded-sm bg-[#4CAF50]"></div><span class="text-gray-300">Good (0-50)</span></div>
+                    <div class="flex items-center gap-3"><div class="w-6 h-6 rounded-sm bg-[#FFC107]"></div><span class="text-gray-300">Moderate (51-100)</span></div>
+                    <div class="flex items-center gap-3"><div class="w-6 h-6 rounded-sm bg-[#FF9800]"></div><span class="text-gray-300">Unhealthy for Sensitive (101-150)</span></div>
+                    <div class="flex items-center gap-3"><div class="w-6 h-6 rounded-sm bg-[#F44336]"></div><span class="text-gray-300">Unhealthy (151-200)</span></div>
+                    <div class="flex items-center gap-3"><div class="w-6 h-6 rounded-sm bg-[#9C27B0]"></div><span class="text-gray-300">Very Unhealthy (201-300)</span></div>
+                    <div class="flex items-center gap-3"><div class="w-6 h-6 rounded-sm bg-[#795548]"></div><span class="text-gray-300">Hazardous (301+)</span></div>
+                </div>
+            </div>
+        </div>
+        <div class="flex items-center justify-between mt-auto pt-4">
+          <a class="flex items-center gap-2 text-gray-400 hover:text-white transition-colors" href="#"><span class="material-symbols-outlined">settings</span><p class="text-sm font-medium tracking-wide">Settings</p></a>
+          <a href="/" class="flex items-center gap-2 text-gray-400 hover:text-white transition-colors"><span class="material-symbols-outlined">logout</span><span class="text-sm font-medium">Logout</span></a>
+        </div>
+      </aside>
+      <main class="flex-1 flex flex-col relative">
+        <div id="map"></div>
+        <div id="map-loader">
+            <div class="w-12 h-12 border-4 border-t-transparent border-blue-400 rounded-full animate-spin"></div>
+        </div>
+        <div id="notification-panel" class="hidden absolute top-6 left-1/2 -translate-x-1/2 z-[1000] bg-blue-500/90 backdrop-blur-sm text-white p-3 px-5 rounded-lg shadow-lg transition-transform duration-300">
+            <p id="notification-message"></p>
+        </div>
+        <div class="absolute top-6 right-6 flex flex-col items-end gap-3 z-[1000]">
+            <div class="flex flex-col rounded-lg bg-[#1C2327]/80 backdrop-blur-sm shadow-lg">
+                <button id="zoom-in-btn" class="flex size-12 items-center justify-center text-white hover:bg-white/10 rounded-t-lg transition-colors"><span class="material-symbols-outlined">add</span></button>
+                <hr class="border-t border-white/10" />
+                <button id="zoom-out-btn" class="flex size-12 items-center justify-center text-white hover:bg-white/10 rounded-b-lg transition-colors"><span class="material-symbols-outlined">remove</span></button>
+            </div>
+            <button id="my-location-btn" class="flex size-12 items-center justify-center rounded-lg bg-[#1C2327]/80 backdrop-blur-sm shadow-lg text-white hover:bg-white/10 transition-colors"><span class="material-symbols-outlined">near_me</span></button>
+        </div>
+        <div id="historical-date-display" class="hidden absolute bottom-20 left-1/2 -translate-x-1/2 z-[1000] bg-[#1C2327]/80 backdrop-blur-sm text-white text-sm px-4 py-2 rounded-lg shadow-lg">
+            <p>Showing data for: <span id="historical-date"></span></p>
+        </div>
+        <div class="absolute bottom-6 left-1/2 -translate-x-1/2 z-[1000]">
+            <div id="timeline-controls" class="flex items-center gap-2 bg-[#1C2327]/80 backdrop-blur-sm shadow-lg rounded-full p-2 text-white">
+                <button data-view="forecast" class="px-6 py-2 rounded-full hover:bg-white/10 transition-colors">Forecast</button>
+                <button data-view="current" class="px-6 py-2 rounded-full bg-[#1193d4] text-white font-semibold">Current</button>
+                <button data-view="historical" class="px-6 py-2 rounded-full hover:bg-white/10 transition-colors">Historical</button>
+            </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    console.log('Dashboard Script Version: 9.0 - CSP & Geocoding Fix');
+
+    // --- CENTRAL APPLICATION STATE ---
+    const appState = {
+        map: null,
+        marker: null,
+        aqiLayer: null,
+        coords: { lat: 40.7128, lon: -74.0060 }, // Default to New York
+        locationName: "New York, NY, USA",
+        notificationTimeout: null,
+    };
+
+    // --- DOM ELEMENT SELECTORS ---
+    const ui = {
+        weatherLoading: document.getElementById('weather-loading'),
+        weatherContent: document.getElementById('weather-content'),
+        weatherError: document.getElementById('weather-error'),
+        weatherLocation: document.getElementById('weather-location'),
+        weatherTemp: document.getElementById('weather-temp'),
+        weatherForecast: document.getElementById('weather-forecast'),
+        weatherIcon: document.getElementById('weather-icon'),
+        searchForm: document.getElementById('location-search-form'),
+        searchInput: document.getElementById('location-input'),
+        zoomInBtn: document.getElementById('zoom-in-btn'),
+        zoomOutBtn: document.getElementById('zoom-out-btn'),
+        myLocationBtn: document.getElementById('my-location-btn'),
+        timelineControls: document.getElementById('timeline-controls'),
+        pollutantSelect: document.getElementById('pollutant'),
+        notificationPanel: document.getElementById('notification-panel'),
+        notificationMessage: document.getElementById('notification-message'),
+        mapLoader: document.getElementById('map-loader'),
+        historicalDateDisplay: document.getElementById('historical-date-display'),
+        historicalDate: document.getElementById('historical-date'),
+    };
+
+    // --- NOTIFICATION UTILITY ---
+    function showNotification(message, type = 'info', duration = 4000) {
+        ui.notificationMessage.textContent = message;
+        ui.notificationPanel.className = 'absolute top-6 left-1/2 -translate-x-1/2 z-[1000] backdrop-blur-sm text-white p-3 px-5 rounded-lg shadow-lg transition-transform duration-300';
+        ui.notificationPanel.classList.add(type === 'error' ? 'bg-red-500/90' : 'bg-blue-500/90');
+        ui.notificationPanel.classList.remove('hidden');
+        if (appState.notificationTimeout) clearTimeout(appState.notificationTimeout);
+        appState.notificationTimeout = setTimeout(() => ui.notificationPanel.classList.add('hidden'), duration);
+    }
+
+    // --- DATA FETCHING ---
+    async function fetchCombinedData(lat, lon) {
+        const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&temperature_unit=fahrenheit`;
+        const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&hourly=us_aqi,us_aqi_pm2_5,us_aqi_no2,us_aqi_o3&past_days=7`;
+        
+        const [weatherResponse, aqiResponse] = await Promise.all([fetch(weatherUrl), fetch(aqiUrl)]);
+        if (!weatherResponse.ok) throw new Error(`Weather data fetch failed: ${weatherResponse.statusText}`);
+        if (!aqiResponse.ok) throw new Error(`AQI data fetch failed: ${aqiResponse.statusText}`);
+        
+        return {
+            weather: await weatherResponse.json(),
+            aqi: await aqiResponse.json()
+        };
+    }
+
+    // --- UI UPDATE LOGIC ---
+    function updateUI(data) {
+        // Update Weather Panel
+        const { weather, aqi } = data;
+        if (weather && weather.current) {
+            ui.weatherLocation.textContent = appState.locationName.split(',')[0];
+            ui.weatherTemp.textContent = `${Math.round(weather.current.temperature_2m)}°F`;
+            const { description, icon } = getWeatherInfoFromWMO(weather.current.weather_code);
+            ui.weatherForecast.textContent = description;
+            ui.weatherIcon.src = icon;
+            ui.weatherIcon.alt = description;
+            ui.weatherContent.classList.remove('hidden');
+            ui.weatherError.classList.add('hidden');
+        } else {
+             ui.weatherContent.classList.add('hidden');
+             ui.weatherError.classList.remove('hidden');
+        }
+
+        // Update AQI display on map
+        if (!appState.map || !aqi || !aqi.hourly) {
+            if (appState.aqiLayer) appState.aqiLayer.clearLayers();
+            showNotification('No air quality data available for this location.', 'info');
+            return;
+        }
+
+        if (appState.aqiLayer) appState.aqiLayer.clearLayers();
+        else appState.aqiLayer = L.layerGroup().addTo(appState.map);
+        
+        const pollutant = ui.pollutantSelect.value;
+        const view = document.querySelector('#timeline-controls .bg-\\[\\#1193d4\\]').dataset.view;
+        const now = new Date();
+        let targetTime = new Date();
+
+        if (view === 'historical') {
+            targetTime.setDate(now.getDate() - 7);
+            ui.historicalDate.textContent = targetTime.toLocaleDateString();
+            ui.historicalDateDisplay.classList.remove('hidden');
+        } else {
+            ui.historicalDateDisplay.classList.add('hidden');
+            if (view === 'forecast') targetTime.setDate(now.getDate() + 1);
+        }
+
+        const closestTimeIndex = aqi.hourly.time.findIndex(timeStr => {
+            const time = new Date(timeStr);
+            return time.getHours() === targetTime.getHours() && time.getDate() === targetTime.getDate();
+        });
+
+        const index = closestTimeIndex !== -1 ? closestTimeIndex : aqi.hourly.time.length - 1;
+        const aqiValue = aqi.hourly[pollutant]?.[index];
+
+        if (aqiValue !== null && aqiValue !== undefined) {
+            const circle = L.circleMarker([appState.coords.lat, appState.coords.lon], {
+                radius: 12, fillColor: getAQIColor(aqiValue), color: '#fff',
+                weight: 2, opacity: 1, fillOpacity: 0.9
+            }).addTo(appState.aqiLayer);
+            const pollutantName = ui.pollutantSelect.options[ui.pollutantSelect.selectedIndex].text;
+            circle.bindPopup(`<b>${appState.locationName.split(',')[0]}</b><br>${pollutantName} AQI: <b>${Math.round(aqiValue)}</b>`);
+        } else {
+            showNotification(`No ${ui.pollutantSelect.options[ui.pollutantSelect.selectedIndex].text} data available for this view.`, 'info');
+        }
+    }
+    
+    // --- CORE CONTROLLER ---
+    async function updateDashboard(lat, lon, locationName) {
+        ui.mapLoader.classList.remove('hidden');
+        ui.weatherLoading.classList.remove('hidden');
+        ui.weatherContent.classList.add('hidden');
+
+        appState.coords = { lat, lon };
+        appState.locationName = locationName;
+        
+        try {
+            const data = await fetchCombinedData(lat, lon);
+            updateUI(data);
+            updateLocationMarker(lat, lon, `<b>${locationName}</b>`);
+        } catch (error) {
+            console.error("Dashboard Update Failed:", error);
+            showNotification(`Error: ${error.message}`, 'error', 6000);
+            ui.weatherError.classList.remove('hidden');
+        } finally {
+            ui.mapLoader.classList.add('hidden');
+            ui.weatherLoading.classList.add('hidden');
+        }
+    }
+
+    // --- MAP AND EVENT LISTENERS SETUP ---
+    function initMap() {
+        try {
+            appState.map = L.map('map', { center: [appState.coords.lat, appState.coords.lon], zoom: 10, zoomControl: false });
+            L.tileLayer('https://{s}.tile.wikimedia.org/osm-intl/{z}/{x}/{y}{r}.png', {
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+                minZoom: 1, maxZoom: 19
+            }).addTo(appState.map);
+
+            appState.map.whenReady(() => {
+                setupEventListeners();
+                updateDashboard(appState.coords.lat, appState.coords.lon, appState.locationName);
+            });
+        } catch (error) {
+            console.error("MAP INITIALIZATION FAILED:", error);
+            showNotification(`CRITICAL ERROR: Could not load map. ${error.message}`, 'error', 10000);
+            ui.mapLoader.classList.add('hidden');
+            document.getElementById('map').innerHTML = `<div class="w-full h-full flex items-center justify-center bg-gray-800 text-red-400 p-4">Map failed to load. Please refresh the page.</div>`;
+        }
+    }
+    
+    function setupEventListeners() {
+        ui.zoomInBtn.addEventListener('click', () => appState.map?.zoomIn());
+        ui.zoomOutBtn.addEventListener('click', () => appState.map?.zoomOut());
+
+        ui.myLocationBtn.addEventListener('click', () => {
+             if (!navigator.geolocation) return showNotification("Geolocation is not supported.", 'error');
+             navigator.geolocation.getCurrentPosition(pos => {
+                const { latitude, longitude } = pos.coords;
+                appState.map.setView([latitude, longitude], 13);
+                updateDashboard(latitude, longitude, 'Your Current Location');
+             }, () => showNotification("Could not get your location.", 'error'));
+        });
+
+        ui.searchForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const address = ui.searchInput.value.trim();
+            if (!address) return;
+            try {
+                const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(address)}&count=1&language=en&format=json`);
+                const data = await response.json();
+                if (data.results && data.results.length > 0) {
+                    const { latitude, longitude, name, admin1, country } = data.results[0];
+                    const locName = [name, admin1, country].filter(Boolean).join(', ');
+                    appState.map.setView([latitude, longitude], 10);
+                    updateDashboard(latitude, longitude, locName);
+                } else showNotification('Could not find location.', 'error');
+            } catch (error) {
+                 showNotification('Search failed. Please try again.', 'error');
+            }
+        });
+
+        appState.map.on('click', async (e) => {
+            const { lat, lng } = e.latlng;
+            ui.searchInput.value = '';
+            ui.mapLoader.classList.remove('hidden');
+            try {
+                const response = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`);
+                if (!response.ok) throw new Error('Reverse geocoding failed');
+                const data = await response.json();
+                const locationName = data.display_name || `Location at ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+                updateDashboard(lat, lng, locationName);
+            } catch (error) {
+                console.error("Reverse geocoding error:", error);
+                updateDashboard(lat, lng, `Location at ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+            }
+        });
+
+        ui.timelineControls.addEventListener('click', (e) => {
+            if (e.target.tagName === 'BUTTON') {
+                ui.timelineControls.querySelectorAll('button').forEach(btn => btn.classList.remove('bg-[#1193d4]', 'text-white', 'font-semibold'));
+                e.target.classList.add('bg-[#1193d4]', 'text-white', 'font-semibold');
+                updateDashboard(appState.coords.lat, appState.coords.lon, appState.locationName);
+            }
+        });
+
+        ui.pollutantSelect.addEventListener('change', () => {
+            updateDashboard(appState.coords.lat, appState.coords.lon, appState.locationName);
+        });
+    }
+
+    function updateLocationMarker(lat, lon, popupText) {
+        if (appState.marker) appState.map.removeLayer(appState.marker);
+        appState.marker = L.marker([lat, lon]).addTo(appState.map);
+        if (popupText) appState.marker.bindPopup(popupText).openPopup();
+    }
+
+    // --- HELPER FUNCTIONS ---
+    function getWeatherInfoFromWMO(code) {
+        const wmoMap = {
+            0: { desc: "Clear sky", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/clear-day.svg" }, 1: { desc: "Mainly clear", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/partly-cloudy-day.svg" }, 2: { desc: "Partly cloudy", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/partly-cloudy-day.svg" }, 3: { desc: "Overcast", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/overcast.svg" }, 45: { desc: "Fog", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/fog.svg" }, 48: { desc: "Rime fog", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/fog.svg" }, 51: { desc: "Light drizzle", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/drizzle.svg" }, 53: { desc: "Drizzle", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/drizzle.svg" }, 55: { desc: "Dense drizzle", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/drizzle.svg" }, 61: { desc: "Slight rain", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/rain.svg" }, 63: { desc: "Rain", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/rain.svg" }, 65: { desc: "Heavy rain", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/rain.svg" }, 71: { desc: "Slight snow", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/snow.svg" }, 73: { desc: "Snow", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/snow.svg" }, 75: { desc: "Heavy snow", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/snow.svg" }, 77: { desc: "Snow grains", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/snow.svg" }, 80: { desc: "Rain showers", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/showers-day.svg" }, 81: { desc: "Rain showers", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/showers-day.svg" }, 82: { desc: "Violent showers", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/showers-day.svg" }, 95: { desc: "Thunderstorm", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/thunderstorms.svg" }, 96: { desc: "Thunderstorm + Hail", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/thunderstorms-rain.svg" }, 99: { desc: "Thunderstorm + Hail", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/thunderstorms-rain.svg" }
+        };
+        return wmoMap[code] || { desc: "Unknown", icon: "https://bmcdn.nl/assets/weather-icons/v3.0/fill/svg/not-available.svg" };
+    }
+    function getAQIColor(aqi) {
+        if (aqi <= 50) return '#4CAF50'; if (aqi <= 100) return '#FFC107'; if (aqi <= 150) return '#FF9800'; if (aqi <= 200) return '#F44336'; if (aqi <= 300) return '#9C27B0'; return '#795548';
+    }
+
+    // --- APPLICATION START ---
+    window.onload = initMap;
+  </script>
+</body>
+</html>
+
